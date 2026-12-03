@@ -1,7 +1,10 @@
 import 'package:flutter/material.dart';
+import 'notification_service.dart';
 
 class SettingsPage extends StatelessWidget {
-  const SettingsPage({super.key});
+  final NotificationService notificationService;
+
+  const SettingsPage({super.key, required this.notificationService});
 
   @override
   Widget build(BuildContext context) {
@@ -9,13 +12,9 @@ class SettingsPage extends StatelessWidget {
       appBar: AppBar(
         title: const Text('设置')
       ),
-      body: const Center(
-        child: Text(
-            '敬请期待喵！',
-            style: TextStyle(
-              fontSize: 24
-            ),
-        ),
+      body: ElevatedButton(
+          onPressed: notificationService.sendTestNotification,
+          child: Text('发送测试通知')
       ),
       bottomNavigationBar: const SafeArea(
           child: Padding(
@@ -24,7 +23,7 @@ class SettingsPage extends StatelessWidget {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Text(
-                  'DayFlow  |  1.4.0',
+                  'DayFlow  |  1.5.0',
                   style: TextStyle(color: Colors.grey),
                 ),
                 SizedBox(height: 4),

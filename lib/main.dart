@@ -6,13 +6,22 @@ import 'package:shared_preferences/shared_preferences.dart';
 import 'todo.dart';
 import 'schedule_event.dart';
 import 'settings_page.dart';
+import 'notification_service.dart';
+import 'reminder.dart';
+import 'todo_dialog.dart';
+import 'todo_reminder_sync.dart';
 
-void main() {
-  runApp(const DayFlowApp());
+Future<void> main() async {
+  WidgetsFlutterBinding.ensureInitialized();
+  final notificationService = NotificationService();
+  await notificationService.init();
+  runApp(DayFlowApp(notificationService: notificationService));
 }
 
 class DayFlowApp extends StatelessWidget {
-  const DayFlowApp({super.key});
+  final NotificationService notificationService;
+
+  const DayFlowApp({super.key, required this.notificationService});
 
   @override
   Widget build(BuildContext context) {
@@ -22,13 +31,15 @@ class DayFlowApp extends StatelessWidget {
       theme: ThemeData(
         colorSchemeSeed: Colors.teal,
       ),
-      home: const HomePage(),
+      home: HomePage(notificationService: notificationService),
     );
   }
 }
 
 class HomePage extends StatefulWidget {
-  const HomePage({super.key});
+  final NotificationService notificationService;
+
+  const HomePage({super.key, required this.notificationService});
 
   @override
   State<HomePage> createState() => _HomePageState();
@@ -38,6 +49,7 @@ class _HomePageState extends State<HomePage> {
   int selectedTab = 0;
   final prefs = SharedPreferencesAsync();
   bool isLoadingEvents = true, isLoadingTodos = true;
+  late final TodoReminderSync todoReminderSync;
 
   final List<ScheduleEvent> events = [
     ScheduleEvent(
@@ -54,6 +66,7 @@ class _HomePageState extends State<HomePage> {
   @override
   void initState() {
     super.initState();
+    todoReminderSync = TodoReminderSync(widget.notificationService);
     loadTodos();
     loadEvents();
   }
@@ -541,280 +554,95 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> addTodo() async {
-    String input = '';
-    DateTime? deadline;
+    //显示新增待办弹窗
+    final result = await showTodoDialog(context: context);
 
-    final result = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-            builder: (context, setDialogState) {
-              return AlertDialog(
-                title: const Text('新增待办'),
-                content: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      TextField(
-                        autofocus: true,
-                        decoration: const InputDecoration(
-                          hintText: '输入待办内容'
-                        ),
-                        onChanged: (value) {
-                          setDialogState(() {
-                            input = value;
-                          });
-                        },
-                      ),
-                      const SizedBox(height: 20),
-                      const Text('截止时间（可选）'),
-                      Row(
-                        children: [
-                          Expanded(
-                              child: TextButton.icon(
-                                  icon: const Icon(Icons.calendar_month),
-                                  label: Text(
-                                    deadline == null
-                                        ? '未设置'
-                                        : formatDateTime(deadline!)
-                                  ),
-                                  onPressed: () async {
-                                    final now = DateTime.now();
-
-                                    final date = await showDatePicker(
-                                        context: context,
-                                        initialDate: deadline == null
-                                          || deadline!.isBefore(now)
-                                          ? now
-                                          :deadline,
-                                        firstDate: now,
-                                        lastDate: DateTime(
-                                          now.year + 5,
-                                          12,
-                                          31
-                                        )
-                                    );
-
-                                    if (!context.mounted || date == null) {
-                                      return;
-                                    }
-
-                                    final time = await showTimePicker(
-                                        context: context,
-                                        initialTime: deadline == null
-                                          ? TimeOfDay.fromDateTime(now)
-                                          : TimeOfDay.fromDateTime(deadline!)
-                                    );
-
-                                    if (!context.mounted || time == null) {
-                                      return;
-                                    }
-
-                                    setDialogState(() {
-                                      deadline = DateTime(
-                                        date.year,
-                                        date.month,
-                                        date.day,
-                                        time.hour,
-                                        time.minute
-                                      );
-                                    });
-                                  },
-                              ),
-                          ),
-                          if (deadline != null)
-                            IconButton(
-                              icon: const Icon(Icons.close),
-                              tooltip: '清除截止时间',
-                              onPressed: () {
-                                setDialogState(() {
-                                  deadline = null;
-                                });
-                              },
-                            )
-                        ],
-                      )
-                    ],
-                  ),
-                ),
-                actions: [
-                  TextButton(
-                      onPressed: () {
-                        Navigator.pop(dialogContext);
-                      },
-                      child: const Text('取消'),
-                  ),
-                  FilledButton(
-                      onPressed: input.trim() == ''
-                        ? null
-                        : () {
-                            Navigator.pop(dialogContext, input.trim());
-                      },
-                      child: const Text('添加'),
-                  ),
-                ],
-              );
-            }
-        );
-      },
-    );
-
-    if (!mounted || result == null || result.isEmpty) {
+    if (!mounted || result == null || result.title.isEmpty) {
       return;
     }
 
+    final title = result.title;
+    final deadline = result.deadline;
+    final reminderOffsets = result.reminderOffsets;
+
+    // 用offsets列表生成reminders列表
+    List<Reminder> reminders = [];
+    if (reminderOffsets.isNotEmpty && deadline != null) {
+      reminders = await generateRemindersFromOffsets(reminderOffsets);
+
+      if (!mounted) return;
+    }
+
+    // 构造新的待办对象
+    final newTodo = Todo(
+      title: title,
+      deadline: deadline,
+      reminders: reminders,
+    );
+
+    // 添加新待办并更新界面状态
     setState(() {
-      todos.add(
-        Todo(
-          title: result,
-          deadline: deadline,
-        ));
+      todos.add(newTodo);
     });
 
+    // 保存待办数据
     await saveTodos();
+
+    // 同步待办提醒
+    await todoReminderSync.syncTodoReminder(null, newTodo);
   }
 
   Future<void> editTodo(Todo todo) async {
-    String input = todo.title;
-    DateTime? deadline = todo.deadline;
+    List<Duration> initialReminderOffsets = [];
 
-    final result = await showDialog<String>(
-      context: context,
-      builder: (dialogContext) {
-        return StatefulBuilder(
-            builder: (context, setDialogState) {
-              return AlertDialog(
-                title: const Text('编辑待办'),
-                content: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      TextFormField(
-                        initialValue: input,
-                        autofocus: true,
-                        decoration: const InputDecoration(
-                            hintText: '输入待办内容'
-                        ),
-                        onChanged: (value) {
-                          setDialogState(() {
-                            input = value;
-                          });
-                        },
-                      ),
-                      const SizedBox(height: 20),
-                      const Text('截止时间（可选）'),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextButton.icon(
-                              icon: const Icon(Icons.calendar_month),
-                              label: Text(
-                                  deadline == null
-                                      ? '未设置'
-                                      : formatDateTime(deadline!)
-                              ),
-                              onPressed: () async {
-                                final now = DateTime.now();
+    for(final reminder in todo.reminders ?? []) {
+      initialReminderOffsets.add(reminder.offset);
+    }
 
-                                final date = await showDatePicker(
-                                    context: context,
-                                    initialDate: deadline == null
-                                        || deadline!.isBefore(now)
-                                        ? now
-                                        :deadline,
-                                    firstDate: now,
-                                    lastDate: DateTime(
-                                        now.year + 5,
-                                        12,
-                                        31
-                                    )
-                                );
-
-                                if (!context.mounted || date == null) {
-                                  return;
-                                }
-
-                                final time = await showTimePicker(
-                                    context: context,
-                                    initialTime: deadline == null
-                                        ? TimeOfDay.fromDateTime(now)
-                                        : TimeOfDay.fromDateTime(deadline!)
-                                );
-
-                                if (!context.mounted || time == null) {
-                                  return;
-                                }
-
-                                setDialogState(() {
-                                  deadline = DateTime(
-                                      date.year,
-                                      date.month,
-                                      date.day,
-                                      time.hour,
-                                      time.minute
-                                  );
-                                });
-                              },
-                            ),
-                          ),
-                          if (deadline != null)
-                            IconButton(
-                              icon: const Icon(Icons.close),
-                              tooltip: '清除截止时间',
-                              onPressed: () {
-                                setDialogState(() {
-                                  deadline = null;
-                                });
-                              },
-                            )
-                        ],
-                      )
-                    ],
-                  ),
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () {
-                      Navigator.pop(dialogContext);
-                    },
-                    child: const Text('取消'),
-                  ),
-                  FilledButton(
-                    onPressed: input.trim() == ''
-                        ? null
-                        : () {
-                      Navigator.pop(dialogContext, input.trim());
-                    },
-                    child: const Text('保存'),
-                  ),
-                ],
-              );
-            }
-        );
-      },
+    final result = await showTodoDialog(
+        context: context,
+        title: todo.title,
+        deadline: todo.deadline,
+        initialReminderOffsets: initialReminderOffsets,
+        isEditing: true,
     );
 
-    if (!mounted || result == null || result.isEmpty) {
+    if (!mounted || result == null || result.title.isEmpty) {
       return;
     }
 
+    final title = result.title;
+    final deadline = result.deadline;
+    final reminderOffsets = result.reminderOffsets;
     final index = todos.indexOf(todo);
 
     if(index == -1) {
       return;
     }
 
+    // 用offsets列表生成reminders列表
+    List<Reminder> reminders = [];
+    if (reminderOffsets.isNotEmpty && deadline != null) {
+      reminders = await generateRemindersFromOffsets(reminderOffsets);
+
+      if (!mounted) return;
+    }
+
+    //构造新的待办对象
+    final newTodo = Todo(
+      title: title,
+      deadline: deadline,
+      isDone: todo.isDone,
+      reminders: reminders,
+    );
+
     setState(() {
-      todos[index] =  Todo(
-        title: result,
-        deadline: deadline,
-        isDone: todo.isDone
-      );
+      todos[index] = newTodo;
     });
 
     await saveTodos();
+
+    await todoReminderSync.syncTodoReminder(todo, newTodo);
   }
 
   Future<void> saveTodos() async {
@@ -877,7 +705,9 @@ class _HomePageState extends State<HomePage> {
               Navigator.of(context).push(
                 MaterialPageRoute<void>(
                     builder: (context) {
-                      return const SettingsPage();
+                      return SettingsPage(
+                          notificationService: widget.notificationService
+                      );
                     }
                 )
               );
@@ -907,10 +737,12 @@ class _HomePageState extends State<HomePage> {
                     if (value == null) {
                       return;
                     }
+                    final todo = todos[index];
                     setState(() {
-                      todos[index].isDone = value;
+                      todo.isDone = value;
                     });
                     await saveTodos();
+                    await todoReminderSync.syncTodoReminder(todo, todo);
                   },
                 ),
               onTap: () async {
@@ -991,11 +823,15 @@ class _HomePageState extends State<HomePage> {
                     return;
                   }
 
+                  final todoToDelete = isSchedule ? null : todos[index];
+
+                  await todoReminderSync.syncTodoReminder(todoToDelete, null);
+
                   setState(() {
-                    if(isSchedule) {
+                    if (isSchedule) {
                       events.removeAt(index);
                     } else {
-                      todos.removeAt(index);
+                      todos.remove(todoToDelete);
                     }
                   });
                 }
@@ -1057,12 +893,23 @@ class _HomePageState extends State<HomePage> {
     );
   }
 
-  String formatDateTime(DateTime time) {
-    final month = time.month.toString().padLeft(2, '0');
-    final day = time.day.toString().padLeft(2, '0');
-    final hour = time.hour.toString().padLeft(2, '0');
-    final minute = time.minute.toString().padLeft(2, '0');
+  Future<List<Reminder>> generateRemindersFromOffsets(
+      List<Duration> offsets
+  ) async {
+    // 读取存储的id值并分配id
+    final firstId = await prefs.getInt('nextReminderId') ?? 2;
+    await prefs.setInt('nextReminderId', firstId + offsets.length);
 
-    return '${time.year}-$month-$day $hour:$minute';
+    //生成将要返回的reminders列表
+    List<Reminder> reminders = [];
+    for (var i = 0; i < offsets.length; i++) {
+      reminders.add(
+        Reminder(
+          id: firstId + i,
+          offset: offsets[i],
+        ),
+      );
+    }
+    return reminders;
   }
 }
