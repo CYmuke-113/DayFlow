@@ -1,4 +1,5 @@
 
+import 'package:dayflow/event_reminder_sync.dart';
 import 'package:flutter/material.dart';
 import 'dart:convert';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -10,6 +11,9 @@ import 'notification_service.dart';
 import 'reminder.dart';
 import 'todo_dialog.dart';
 import 'todo_reminder_sync.dart';
+import 'event_dialog.dart';
+import 'event_reminder_sync.dart';
+import 'date_time_format.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -50,6 +54,7 @@ class _HomePageState extends State<HomePage> {
   final prefs = SharedPreferencesAsync();
   bool isLoadingEvents = true, isLoadingTodos = true;
   late final TodoReminderSync todoReminderSync;
+  late final EventReminderSync eventReminderSync;
 
   final List<ScheduleEvent> events = [
     ScheduleEvent(
@@ -67,449 +72,121 @@ class _HomePageState extends State<HomePage> {
   void initState() {
     super.initState();
     todoReminderSync = TodoReminderSync(widget.notificationService);
+    eventReminderSync = EventReminderSync(widget.notificationService);
     loadTodos();
     loadEvents();
   }
 
   Future<void> addEvent() async {
-    String input = '';
-    DateTime? startTime, endTime;
+    // 显示新增日程弹窗
+    final result = await showEventDialog(context: context);
 
-    final result = await showDialog<String> (
-        context: context,
-        builder: (dialogContext) {
-          return StatefulBuilder(
-            builder: (context, setDialogState) {
-              final invalidTimeRange = startTime != null
-                  && endTime != null
-                  && endTime!.isBefore(startTime!);
-              return AlertDialog(
-                title: const Text('新增日程'),
-                content: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      TextField(
-                        autofocus: true,
-                        decoration: const InputDecoration(
-                          hintText: '输入日程内容'
-                        ),
-                        onChanged: (value) {
-                          setDialogState(() {
-                            input = value;
-                          });
-                        },
-                      ),
-                      const SizedBox(height: 20),
-                      const Text('开始时间'),
-                      Row(
-                        children: [
-                          Expanded(
-                            child: TextButton.icon(
-                              icon: const Icon(Icons.calendar_month),
-                              label: Text(
-                                startTime == null
-                                    ? '未设置'
-                                    : formatDateTime(startTime!)
-                              ),
-                              onPressed: () async {
-                                final now = DateTime.now();
-
-                                final date = await showDatePicker(
-                                    context: context,
-                                    initialDate: startTime == null
-                                        || startTime!.isBefore(now)
-                                        ? now
-                                        : startTime,
-                                    firstDate: now,
-                                    lastDate: DateTime(
-                                      now.year + 5,
-                                      12,
-                                      31
-                                    )
-                                );
-
-                                if (!context.mounted || date == null) {
-                                  return;
-                                }
-
-                                final time = await showTimePicker(
-                                    context: context,
-                                    initialTime: startTime == null
-                                        ? TimeOfDay.fromDateTime(now)
-                                        : TimeOfDay.fromDateTime(startTime!)
-                                );
-
-                                if (!context.mounted || time == null) {
-                                  return;
-                                }
-
-                                setDialogState(() {
-                                  startTime = DateTime(
-                                    date.year,
-                                    date.month,
-                                    date.day,
-                                    time.hour,
-                                    time.minute
-                                  );
-                                });
-                              },
-                            )
-                          ),
-                        ],
-                      ),
-                      if (startTime == null)
-                        Text(
-                          '开始时间为必填项！',
-                          style: TextStyle(
-                            color: Colors.red
-                          ),
-                        ),
-                      const SizedBox(height: 20),
-                      const Text('结束时间（可选）'),
-                      Row(
-                        children: [
-                          Expanded(
-                              child: TextButton.icon(
-                                icon: const Icon(Icons.calendar_month),
-                                label: Text(
-                                    endTime == null
-                                        ? '未设置'
-                                        : formatDateTime(endTime!)
-                                ),
-                                onPressed: () async {
-                                  final now = DateTime.now();
-
-                                  final date = await showDatePicker(
-                                      context: context,
-                                      initialDate: endTime == null
-                                          || endTime!.isBefore(now)
-                                          ? now
-                                          : endTime,
-                                      firstDate: now,
-                                      lastDate: DateTime(
-                                          now.year + 5,
-                                          12,
-                                          31
-                                      )
-                                  );
-
-                                  if(!context.mounted || date == null) {
-                                    return;
-                                  }
-
-                                  final time = await showTimePicker(
-                                      context: context,
-                                      initialTime: endTime == null
-                                          ? TimeOfDay.fromDateTime(now)
-                                          : TimeOfDay.fromDateTime(endTime!)
-                                  );
-
-                                  if(!context.mounted || time == null) {
-                                    return;
-                                  }
-
-                                  setDialogState(() {
-                                    endTime = DateTime(
-                                        date.year,
-                                        date.month,
-                                        date.day,
-                                        time.hour,
-                                        time.minute
-                                    );
-                                  });
-                                },
-                              )
-                          ),
-                          if (endTime != null)
-                            IconButton(
-                              onPressed: () {
-                                setDialogState(() {
-                                  endTime = null;
-                                });
-                              },
-                            icon: const Icon(Icons.close),
-                            tooltip: '清除结束时间',
-                            )
-                        ]
-                      ),
-                      if(invalidTimeRange)
-                        Text(
-                            '开始时间不能晚于结束时间！',
-                            style: TextStyle(
-                              color: Colors.red
-                            ),
-                        )
-                    ],
-                  ),
-                ),
-                actions: [
-                  TextButton(
-                      onPressed: () {
-                        Navigator.pop(context);
-                      },
-                      child: const Text('取消'),
-                  ),
-                  FilledButton(
-                      onPressed: input.trim() == ''
-                          || startTime == null
-                          || invalidTimeRange
-                          ? null
-                          : () {
-                          Navigator.pop(context, input.trim());
-                      },
-                      child: const Text('添加'),
-                  ),
-                ],
-              );
-            },
-          );
-        }
-    );
-
-    if (!mounted ||  result == null) {
+    if (!mounted || result == null || result.title.isEmpty) {
       return;
     }
 
+    final title = result.title;
+    final startTime = result.startTime;
+    final endTime = result.endTime;
+    final reminderOffsets = result.reminderOffsets;
+
+    // 用offsets列表生成reminders列表
+    List<Reminder> reminders = [];
+    if (reminderOffsets.isNotEmpty) {
+      reminders = await generateRemindersFromOffsets(reminderOffsets);
+
+      if (!mounted) return;
+    }
+
+    // 构造新的日程对象
+    final newEvent = ScheduleEvent(
+      title: title,
+      startTime: startTime,
+      endTime: endTime,
+      reminders: reminders,
+    );
+
+    // 添加新日程并更新界面状态
     setState(() {
-      events.add(
-        ScheduleEvent(
-          title: result,
-          startTime: startTime!,
-          endTime: endTime
-        ),
-      );
+      // 添加新日程
+      events.add(newEvent);
+
+      // 将日程按开始时间排序
+      events.sort((a, b) {
+        return a.startTime.compareTo(b.startTime);
+      });
     });
 
-    events.sort((a, b) {
-      return a.startTime.compareTo(b.startTime);
-    });
-
+    // 保存日程数据
     await saveEvents();
+
+    // 同步日程提醒
+    await eventReminderSync.syncEventReminder(null, newEvent);
   }
 
   Future<void> editEvent(ScheduleEvent event) async {
-    String input = event.title;
-    DateTime? startTime = event.startTime, endTime = event.endTime;
+    // 获得旧待办Reminders的Offset列表
+    List<Duration> initialReminderOffsets = [];
+    for(final reminder in event.reminders ?? []) {
+      initialReminderOffsets.add(reminder.offset);
+    }
 
-    final result = await showDialog<String> (
+    // 显示编辑日程弹窗
+    final result = await showEventDialog(
         context: context,
-        builder: (dialogContext) {
-          return StatefulBuilder(
-            builder: (context, setDialogState) {
-              final invalidTimeRange = startTime != null
-                  && endTime != null
-                  && endTime!.isBefore(startTime!);
-              return AlertDialog(
-                title: const Text('编辑日程'),
-                content: SingleChildScrollView(
-                  child: Column(
-                    mainAxisSize: MainAxisSize.min,
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      TextFormField(
-                        initialValue: input,
-                        autofocus: true,
-                        decoration: const InputDecoration(
-                            hintText: '输入日程内容'
-                        ),
-                        onChanged: (value) {
-                          setDialogState(() {
-                            input = value;
-                          });
-                        },
-                      ),
-                      const SizedBox(height: 20),
-                      const Text('开始时间'),
-                      Row(
-                        children: [
-                          Expanded(
-                              child: TextButton.icon(
-                                icon: const Icon(Icons.calendar_month),
-                                label: Text(
-                                    startTime == null
-                                        ? '未设置'
-                                        : formatDateTime(startTime!)
-                                ),
-                                onPressed: () async {
-                                  final now = DateTime.now();
-
-                                  final date = await showDatePicker(
-                                      context: context,
-                                      initialDate: startTime == null
-                                          || startTime!.isBefore(now)
-                                          ? now
-                                          : startTime,
-                                      firstDate: now,
-                                      lastDate: DateTime(
-                                          now.year + 5,
-                                          12,
-                                          31
-                                      )
-                                  );
-
-                                  if (!context.mounted || date == null) {
-                                    return;
-                                  }
-
-                                  final time = await showTimePicker(
-                                      context: context,
-                                      initialTime: startTime == null
-                                          ? TimeOfDay.fromDateTime(now)
-                                          : TimeOfDay.fromDateTime(startTime!)
-                                  );
-
-                                  if (!context.mounted || time == null) {
-                                    return;
-                                  }
-
-                                  setDialogState(() {
-                                    startTime = DateTime(
-                                        date.year,
-                                        date.month,
-                                        date.day,
-                                        time.hour,
-                                        time.minute
-                                    );
-                                  });
-                                },
-                              )
-                          ),
-                        ],
-                      ),
-                      if (startTime == null)
-                        Text(
-                          '开始时间为必填项！',
-                          style: TextStyle(
-                              color: Colors.red
-                          ),
-                        ),
-                      const SizedBox(height: 20),
-                      const Text('结束时间（可选）'),
-                      Row(
-                          children: [
-                            Expanded(
-                                child: TextButton.icon(
-                                  icon: const Icon(Icons.calendar_month),
-                                  label: Text(
-                                      endTime == null
-                                          ? '未设置'
-                                          : formatDateTime(endTime!)
-                                  ),
-                                  onPressed: () async {
-                                    final now = DateTime.now();
-
-                                    final date = await showDatePicker(
-                                        context: context,
-                                        initialDate: endTime == null
-                                            || endTime!.isBefore(now)
-                                            ? now
-                                            : endTime,
-                                        firstDate: now,
-                                        lastDate: DateTime(
-                                            now.year + 5,
-                                            12,
-                                            31
-                                        )
-                                    );
-
-                                    if(!context.mounted || date == null) {
-                                      return;
-                                    }
-
-                                    final time = await showTimePicker(
-                                        context: context,
-                                        initialTime: endTime == null
-                                            ? TimeOfDay.fromDateTime(now)
-                                            : TimeOfDay.fromDateTime(endTime!)
-                                    );
-
-                                    if(!context.mounted || time == null) {
-                                      return;
-                                    }
-
-                                    setDialogState(() {
-                                      endTime = DateTime(
-                                          date.year,
-                                          date.month,
-                                          date.day,
-                                          time.hour,
-                                          time.minute
-                                      );
-                                    });
-                                  },
-                                )
-                            ),
-                            if (endTime != null)
-                              IconButton(
-                                onPressed: () {
-                                  setDialogState(() {
-                                    endTime = null;
-                                  });
-                                },
-                                icon: const Icon(Icons.close),
-                                tooltip: '清除结束时间',
-                              )
-                          ]
-                      ),
-                      if(invalidTimeRange)
-                        Text(
-                          '开始时间不能晚于结束时间！',
-                          style: TextStyle(
-                              color: Colors.red
-                          ),
-                        )
-                    ],
-                  ),
-                ),
-                actions: [
-                  TextButton(
-                    onPressed: () {
-                      Navigator.pop(context);
-                    },
-                    child: const Text('取消'),
-                  ),
-                  FilledButton(
-                    onPressed: input.trim() == ''
-                        || startTime == null
-                        || invalidTimeRange
-                        ? null
-                        : () {
-                      Navigator.pop(context, input.trim());
-                    },
-                    child: const Text('保存'),
-                  ),
-                ],
-              );
-            },
-          );
-        }
+        title: event.title,
+        startTime: event.startTime,
+        endTime: event.endTime,
+        initialReminderOffsets: initialReminderOffsets,
+        isEditing: true,
     );
 
-    if (!mounted ||  result == null) {
+    if (!mounted ||  result == null || result.title.isEmpty) {
       return;
     }
 
+    final title = result.title;
+    final startTime = result.startTime;
+    final endTime = result.endTime;
+    final reminderOffsets = result.reminderOffsets;
     final index = events.indexOf(event);
 
     if(index == -1) {
       return;
     }
 
+    // 用offsets列表生成reminders列表
+    List<Reminder> reminders = [];
+    if (reminderOffsets.isNotEmpty) {
+      reminders = await generateRemindersFromOffsets(reminderOffsets);
+
+      if (!mounted) return;
+    }
+
+    // 构造新的日程对象
+    final newEvent = ScheduleEvent(
+        title: title,
+        startTime: startTime,
+        endTime: endTime,
+        reminders: reminders,
+    );
+
+    // 更新日程列表并更新界面状态
     setState(() {
-      events[index] = ScheduleEvent(
-          title: result,
-          startTime: startTime!,
-          endTime: endTime
-      );
+      // 更新日程
+      events[index] = newEvent;
+
+      // 将日程按开始时间排序
+      events.sort((a, b) {
+        return a.startTime.compareTo(b.startTime);
+      });
     });
 
-    events.sort((a, b) {
-      return a.startTime.compareTo(b.startTime);
-    });
-
+    // 保存日程数据
     await saveEvents();
+
+    // 同步日程提醒
+    await eventReminderSync.syncEventReminder(event, newEvent);
   }
 
   Future<void> saveEvents() async {
@@ -593,12 +270,13 @@ class _HomePageState extends State<HomePage> {
   }
 
   Future<void> editTodo(Todo todo) async {
+    // 获得旧待办Reminders的Offset列表
     List<Duration> initialReminderOffsets = [];
-
     for(final reminder in todo.reminders ?? []) {
       initialReminderOffsets.add(reminder.offset);
     }
 
+    // 显示编辑待办弹窗
     final result = await showTodoDialog(
         context: context,
         title: todo.title,
@@ -628,7 +306,7 @@ class _HomePageState extends State<HomePage> {
       if (!mounted) return;
     }
 
-    //构造新的待办对象
+    // 构造新的待办对象
     final newTodo = Todo(
       title: title,
       deadline: deadline,
@@ -636,12 +314,15 @@ class _HomePageState extends State<HomePage> {
       reminders: reminders,
     );
 
+    // 更新待办列表并更新页面状态
     setState(() {
       todos[index] = newTodo;
     });
 
+    // 保存待办数据
     await saveTodos();
 
+    // 同步待办提醒
     await todoReminderSync.syncTodoReminder(todo, newTodo);
   }
 
@@ -823,23 +504,22 @@ class _HomePageState extends State<HomePage> {
                     return;
                   }
 
-                  final todoToDelete = isSchedule ? null : todos[index];
-
-                  await todoReminderSync.syncTodoReminder(todoToDelete, null);
-
-                  setState(() {
-                    if (isSchedule) {
-                      events.removeAt(index);
-                    } else {
+                  // 删除待办或日程
+                  if(isSchedule) {
+                    final eventToDelete = events[index];
+                    await eventReminderSync.syncEventReminder(eventToDelete, null);
+                    setState(() {
+                      events.remove(eventToDelete);
+                    });
+                    await saveEvents();
+                  } else {
+                    final todoToDelete = todos[index];
+                    await todoReminderSync.syncTodoReminder(todoToDelete, null);
+                    setState(() {
                       todos.remove(todoToDelete);
-                    }
-                  });
-                }
-
-                if(isSchedule) {
-                  await saveEvents();
-                } else {
-                  await saveTodos();
+                    });
+                    await saveTodos();
+                  }
                 }
               },
               title: Text(title),

@@ -1,13 +1,5 @@
 import 'package:flutter/material.dart';
-
-String formatDateTime(DateTime time) {
-  final month = time.month.toString().padLeft(2, '0');
-  final day = time.day.toString().padLeft(2, '0');
-  final hour = time.hour.toString().padLeft(2, '0');
-  final minute = time.minute.toString().padLeft(2, '0');
-
-  return '${time.year}-$month-$day $hour:$minute';
-}
+import 'date_time_format.dart';
 
 class TodoFormResult {
   final String title;
@@ -189,7 +181,7 @@ Future<TodoFormResult?> showTodoDialog({
                       ],
                     ),
                     if (invalidReminder) Text(
-                      '提醒时间必须晚于现在',
+                      '提醒时间必须晚于现在！',
                       style: TextStyle(color: Colors.red),
                     ),
                   ],
